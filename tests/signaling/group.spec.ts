@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from '../fixtures';
+import { test, expect, useDirectTransport, type BrowserContext, type Page } from '../fixtures';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -64,6 +64,7 @@ test('a later recipient receives original bytes while the first recipient is sti
 });
 test('three concurrent receivers: independent progress and recovery, verified original files, same invitation for a later receiver', async ({ page, context }) => {
   await setup(context);
+  await useDirectTransport(context);
   const receivers = await Promise.all([context.newPage(), context.newPage(), context.newPage()]);
   const errors: string[] = []; for (const p of [page, ...receivers]) p.on('pageerror', e => errors.push(e.message));
   const buffer = Buffer.alloc(12 * 1048576, 81), url = await share(page, buffer);
@@ -110,25 +111,26 @@ test('group API isolates receiver credentials, enforces ten slots and releases o
   await setup(context); await page.goto('./');
   const result = await page.evaluate(async () => {
     const s = await import('/src/share.ts'), p = await import('/src/protocol.ts'), g = await import('/src/group.ts');
+    const { authenticatedRequest } = await import('/src/security.ts');
     const api = 'http://127.0.0.1:8787', secret = p.randomToken(), root = await s.deriveShare(secret);
     const created = await (await fetch(api + '/rooms', { method: 'POST', body: JSON.stringify({ v: 2, room: root.room, receiverHash: await s.receiverDigest(root.receiver), multi: true }) })).json();
-    const host = g.groupURL(api, root.room, 'sender', created.sender, p.randomToken()); await fetch(host);
+    const host = g.groupURL(api, root.room, 'sender', created.sender, p.randomToken()); await authenticatedRequest(host);
     const guests = await Promise.all(Array.from({ length: 11 }, async () => {
       const client = p.randomToken(), child = await s.deriveRecipientShare(secret, client);
       return { url: g.groupURL(api, root.room, 'receiver', root.receiver, client), client, child };
     }));
-    const statuses = await Promise.all(guests.slice(0, 10).map(async guest => (await fetch(guest.url, { method: 'POST', body: JSON.stringify({ type: 'join', room: guest.child.room, receiverHash: await s.receiverDigest(guest.child.receiver) }) })).status));
-    const receiverView = await (await fetch(guests[0].url)).json();
-    const join = async (i: number) => (await fetch(guests[i].url, { method: 'POST', body: JSON.stringify({ type: 'join', room: guests[i].child.room, receiverHash: await s.receiverDigest(guests[i].child.receiver) }) })).status;
+    const join = async (i: number) => (await authenticatedRequest(guests[i].url, { method: 'POST', body: JSON.stringify({ type: 'join', room: guests[i].child.room, receiverHash: await s.receiverDigest(guests[i].child.receiver) }) })).status;
+    const statuses = await Promise.all(guests.slice(0, 10).map((_, i) => join(i)));
+    const receiverView = await (await authenticatedRequest(guests[0].url)).json();
     const full = await join(10), duplicate = await join(0);
-    await fetch(guests[0].url, { method: 'POST', body: JSON.stringify({ type: 'leave', client: guests[1].client }) });
-    const closed = await join(0), freed = await join(10), members = (await (await fetch(host)).json()).members;
-    const takeover = (await fetch(g.groupURL(api, root.room, 'sender', created.sender, p.randomToken()))).status;
-    const crossCredential = (await fetch(g.groupURL(api, guests[1].child.room, 'receiver', guests[2].child.receiver, guests[1].client))).status;
-    const forbiddenEnd = (await fetch(guests[1].url, { method: 'POST', body: JSON.stringify({ type: 'end' }) })).status;
-    const tooLarge = (await fetch(guests[1].url, { method: 'POST', body: JSON.stringify({ type: 'join', data: 'a'.repeat(3000) }) })).status;
-    await fetch(host, { method: 'POST', body: JSON.stringify({ type: 'end' }) });
-    const ended = (await fetch(guests[1].url)).status;
+    await authenticatedRequest(guests[0].url, { method: 'POST', body: JSON.stringify({ type: 'leave', client: guests[1].client }) });
+    const closed = await join(0), freed = await join(10), members = (await (await authenticatedRequest(host)).json()).members;
+    const takeover = (await authenticatedRequest(g.groupURL(api, root.room, 'sender', created.sender, p.randomToken()))).status;
+    const crossCredential = (await authenticatedRequest(g.groupURL(api, guests[1].child.room, 'receiver', guests[2].child.receiver, guests[1].client))).status;
+    const forbiddenEnd = (await authenticatedRequest(guests[1].url, { method: 'POST', body: JSON.stringify({ type: 'end' }) })).status;
+    const tooLarge = (await authenticatedRequest(guests[1].url, { method: 'POST', body: JSON.stringify({ type: 'join', data: 'a'.repeat(3000) }) })).status;
+    await authenticatedRequest(host, { method: 'POST', body: JSON.stringify({ type: 'end' }) });
+    const ended = (await authenticatedRequest(guests[1].url)).status;
     return { statuses, receiverView, full, duplicate, closed, freed, count: members.length, otherRetained: members.some((m: any) => m.client === guests[1].client), uniqueKeys: new Set(guests.map(x => x.child.secret)).size, takeover, crossCredential, forbiddenEnd, tooLarge, ended };
   });
   expect(result.statuses).toEqual(Array(10).fill(200));
