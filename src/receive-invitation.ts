@@ -72,14 +72,17 @@ export async function readReceiveInvitation(value: string, base: URL) {
   return parseShare(url.hash.slice(1 + prefix.length));
 }
 
-export async function deliverReceiveInvitation(api: string, invite: Awaited<ReturnType<typeof readReceiveInvitation>>, shareLink: string, signal: AbortSignal) {
+export async function prepareReceiveDelivery(api: string, invite: Awaited<ReturnType<typeof readReceiveInvitation>>, shareLink: string) {
   const fragment = new URL(shareLink).hash.slice(1);
   const sealed = await seal(await signalKey(invite.secret), fragment);
   const address = groupURL(api, invite.room, 'receiver', invite.receiver, randomToken());
-  try {
-    await invitationRequest(address, signal, { type: 'deliver', sealed });
-  } catch (error) {
-    if (signal.aborted || !temporaryPairingError(error)) throw error;
-    await invitationRequest(address, signal, { type: 'deliver', sealed });
-  }
+  const body = { type: 'deliver', sealed };
+  return async (signal: AbortSignal) => {
+    try {
+      await invitationRequest(address, signal, body);
+    } catch (error) {
+      if (signal.aborted || !temporaryPairingError(error)) throw error;
+      await invitationRequest(address, signal, body);
+    }
+  };
 }

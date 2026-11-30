@@ -23,7 +23,7 @@ import { setSignalPreconnect } from './signal-preconnect';
 import { cleanupSourceArchives, packageSources, releaseSourceArchive, stopSourceArchives } from './folder-archive';
 import { remainingTime } from './remaining-time';
 import { createShare } from './share-creation';
-import { deliverReceiveInvitation, openReceiveInvitation, readReceiveInvitation } from './receive-invitation';
+import { openReceiveInvitation, prepareReceiveDelivery, readReceiveInvitation } from './receive-invitation';
 import { deviceLabel, browserLabel } from './peer-info';
 import type { CompressionStatus } from './compression';
 import { connectionDiagnosticsEnabled, mountConnectionDiagnostics } from './connection-diagnostics';
@@ -76,6 +76,7 @@ let sessionRevision = 0;
 let scannerSession = 0;
 let scanMode: 'share' | 'receive' = 'share';
 let receiveInvitationAbort: AbortController | undefined;
+let receiveDelivery: { room: string; send: Awaited<ReturnType<typeof prepareReceiveDelivery>> } | undefined;
 let scanFeedback: AbortController | undefined;
 let diskStorageAvailable = false;
 let storedFiles: StoredFile[] = [];
@@ -299,7 +300,7 @@ async function connectValue(input: string) {
     throw e;
   }
 }
-async function scannedCode(text: string): Promise<boolean> {
+async function scannedCode(text: string, fromImage = false): Promise<boolean> {
   const session = scannerSession, value = text.trim(), mode = scanMode, link = shareLink;
   const dialog = $<HTMLDialogElement>('scan-dialog');
   const current = () => session === scannerSession && dialog.open && canScan(mode) && (mode !== 'receive' || link === shareLink);
@@ -316,7 +317,7 @@ async function scannedCode(text: string): Promise<boolean> {
       else await parseShare(url.hash);
     }
   } catch {
-    if (current()) scanMessage(mode === 'receive' ? '这不是有效的 PizzaSend 接收二维码。' : '这不是有效的 PizzaSend 分享二维码，请扫描对方生成的二维码。');
+    if (current()) scanMessage(mode === 'receive' ? '这不是有效的 PizzaSend 接收二维码。' : '这不是有效的 PizzaSend 分享二维码，请扫描对方生成的二维码。', fromImage);
     return false;
   }
   if (!current() || scanFeedback) return false;
@@ -336,7 +337,16 @@ async function scannedCode(text: string): Promise<boolean> {
   scanMessage(invite ? detail : '扫描成功，正在连接发送方…');
   $<HTMLButtonElement>('choose-qr-image').disabled = true;
   if (invite) {
-    try { await deliverReceiveInvitation(endpoint(), invite, link, feedback.signal); }
+    try {
+      if (receiveDelivery?.room !== invite.room) {
+        const send = await prepareReceiveDelivery(endpoint(), invite, link);
+        if (!current() || feedback.signal.aborted) return false;
+        // A successful write may outlive both HTTP replies. Reuse its ciphertext
+        // if the sender scans the same invitation again.
+        receiveDelivery = { room: invite.room, send };
+      }
+      await receiveDelivery.send(feedback.signal);
+    }
     catch (error) {
       if (scanFeedback !== feedback) return false;
       if (!current()) closeScanner();
@@ -466,6 +476,7 @@ function clearShareQR() {
 
 }
 function clearShare() {
+  receiveDelivery = undefined;
   shareLink = ''; $<HTMLInputElement>('share-link').value = ''; clearShareQR(); $('share-box').hidden = true;
 }
 function renderCompression(container: HTMLElement, state: CompressionStatus, enable: () => void, dismiss: () => void, available = true) {
@@ -1001,17 +1012,18 @@ $('show-receive-qr').onclick = async () => {
   const message = $('receive-qr-status');
   setText(message, '正在生成接收二维码…');
   receiveQRDialog.showModal();
-  let invitation;
   try {
-    invitation = await openReceiveInvitation(endpoint(), new URL(location.href), {
+    const invitation = await openReceiveInvitation(endpoint(), new URL(location.href), {
       signal: controller.signal,
       retry: () => {},
       challenge: (siteKey, room) => challenge(siteKey, room, current)
     });
-    if (!current()) return;
-    if (!await renderQR(receiveQR, invitation.code, current, 300, 4)) return;
-    setText(message, '请让发送方用分享链接旁的小扫码按钮扫描。二维码 2 分钟内有效。');
-    const value = await invitation.wait();
+    let value: string;
+    try {
+      if (!current() || !await renderQR(receiveQR, invitation.code, current, 300, 4)) return;
+      setText(message, '请让发送方用分享链接旁的小扫码按钮扫描。二维码 2 分钟内有效。');
+      value = await invitation.wait();
+    } finally { invitation.close(); }
     if (!current()) return;
     closeReceiveQR();
     $<HTMLTextAreaElement>('receive-code').value = value;
@@ -1026,7 +1038,6 @@ $('show-receive-qr').onclick = async () => {
       setText(message, error instanceof TypeError ? '无法发送分享链接，请检查网络后重试。' : errorMessage(error));
     }
   } finally {
-    invitation?.close();
     if (receiveInvitationAbort === controller) receiveInvitationAbort = undefined;
   }
 };
@@ -1037,8 +1048,7 @@ $('open-scanner').onclick = () => { void openScanner('share'); };
 $('scan-receive-qr').onclick = () => { void openScanner('receive'); };
 $('scan-again').onclick = () => { void openScanner(); };
 $('close-scanner').onclick = closeScanner;
-$<HTMLDialogElement>('scan-dialog').addEventListener('close', () => { if (!$<HTMLDialogElement>('scan-dialog').open) closeScanner(); });
-$<HTMLDialogElement>('scan-dialog').addEventListener('cancel', () => { resetScanFeedback(); scannerSession++; scanner.stop(); });
+$<HTMLDialogElement>('scan-dialog').addEventListener('cancel', event => { event.preventDefault(); closeScanner(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && $<HTMLDialogElement>('scan-dialog').open) {
     resetScanFeedback(); scannerSession++; scanner.stop(); scanMessage('扫描已暂停，点击重试相机继续。', true);
@@ -1058,7 +1068,7 @@ $<HTMLInputElement>('qr-image-input').onchange = () => {
     try {
       scanMessage('正在识别二维码图片…');
       const text = await scanner.readImage(file);
-      if (session === scannerSession) await scannedCode(text);
+      if (session === scannerSession) await scannedCode(text, true);
     } catch (e) { if (session === scannerSession) scanMessage(errorMessage(e), true); }
   })();
 };

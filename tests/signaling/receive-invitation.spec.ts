@@ -26,14 +26,37 @@ test('receiver QR opens an existing sender share and preserves download bytes', 
   const qr = receiver.locator('#receive-qr');
   await expect(qr).toBeVisible();
   const image = await qr.evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL().split(',')[1]);
+  const receivedImage = { name: 'receive-qr.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') };
+  const roomRequest = (url: URL) => url.port === '8787' && url.pathname.startsWith('/rooms/');
+  const deliveries: number[] = [];
+  let invitePath = '';
+  await receiver.route(roomRequest, async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== invitePath || route.request().method() !== 'GET' || deliveries.length >= 3) return route.fallback();
+    // The receiver is temporarily disconnected while the sender retries.
+    await route.abort();
+  });
+  await sender.route(roomRequest, async route => {
+    const request = route.request();
+    if (request.method() !== 'POST' || request.postDataJSON()?.type !== 'deliver') return route.fallback();
+    invitePath = new URL(request.url()).pathname;
+    const response = await route.fetch();
+    deliveries.push(response.status());
+    if (deliveries.length < 3) await route.abort(); // The service committed, but the replies were lost.
+    else await route.fulfill({ response });
+  });
   await scan.click();
   await expect(sender.getByRole('dialog', { name: '扫描接收二维码' })).toBeVisible();
   await sender.locator('#qr-image-input').setInputFiles({
     name: 'wrong-qr.png', mimeType: 'image/png', buffer: await QRCode.toBuffer(share, { width: 320, margin: 4 })
   });
   await expect(sender.locator('#scan-status')).toHaveText('这不是有效的 PizzaSend 接收二维码。');
-  await sender.locator('#qr-image-input').setInputFiles({ name: 'receive-qr.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') });
+  await expect(sender.locator('#scan-again')).toBeVisible();
+  await sender.locator('#qr-image-input').setInputFiles(receivedImage);
+  await expect(sender.locator('#scan-status')).toHaveText('无法发送分享链接，请检查网络后重试。');
+  await sender.locator('#qr-image-input').setInputFiles(receivedImage);
   await expect(receiver.getByRole('dialog', { name: '接收二维码' })).toBeHidden();
+  expect(deliveries).toEqual([200, 200, 200]);
   await expect(receiver.locator('#incoming-files')).toContainText(payload.name);
   await expect(sender.locator('#scan-dialog')).toBeHidden();
   await expect(sender.locator('#share-link')).toHaveValue(share);
