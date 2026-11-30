@@ -185,6 +185,19 @@ test('malformed credentials, large bodies and edge creation limits stop before r
   f.env.CREATE_LIMITER = { limit: async () => ({ success: false }) };
   expect((await f.create(2)).status).toBe(429); expect(f.access.limits).toBe(0);
 });
+test('HTTP requires a bearer header and WebSocket requires a short-lived ticket', async () => {
+  const f = await fixture(), { sender } = await (await f.create(1)).json();
+  const path = '/rooms/' + hex(1) + '?role=sender&client=' + hex(7);
+  const auth = { Authorization: 'Bearer ' + sender };
+  const reads = f.access.rooms;
+  expect((await f.request(path + '&token=' + sender)).status).toBe(401);
+  expect((await f.request(path + '&token=' + sender, { headers: auth })).status).toBe(401);
+  expect((await f.request(path, { headers: { Authorization: sender } })).status).toBe(401);
+  expect((await f.request(path, { headers: { ...auth, Upgrade: 'websocket' } })).status).toBe(401);
+  expect(f.access.rooms).toBe(reads);
+  expect((await f.request(path, { headers: auth })).status).toBe(200);
+  expect((await f.request(path, { method: 'POST', headers: auth, body: JSON.stringify({ type: 'connect' }) })).status).toBe(200);
+});
 test('read and handshake budgets apply across room IDs; Origin does not grant authentication', async () => {
   const f = await fixture();
   for (let i = 0; i < 181; i++) {
@@ -200,9 +213,10 @@ test('failed credentials are temporarily blocked before further room lookups', a
   const f = await fixture(); await f.create(1);
   for (let i = 0; i < 31; i++) expect((await f.request('/rooms/' + hex(1) + '?role=sender', { headers: { Authorization: 'Bearer ' + hex(902) } })).status).toBe(401);
   const reads = f.access.rooms;
-  expect((await f.request('/rooms/' + hex(1) + '?role=sender&token=' + hex(902))).status).toBe(429); expect(f.access.rooms).toBe(reads);
+  const request = () => f.request('/rooms/' + hex(1) + '?role=sender', { headers: { Authorization: 'Bearer ' + hex(902) } });
+  expect((await request()).status).toBe(429); expect(f.access.rooms).toBe(reads);
   f.clock.now += 60001;
-  expect((await f.request('/rooms/' + hex(1) + '?role=sender&token=' + hex(902))).status).toBe(401);
+  expect((await request()).status).toBe(401);
 });
 test('global active cap is atomic; lease-checked release cannot free another share', async () => {
   const f = await fixture({ MAX_ACTIVE_SHARES: '2' });

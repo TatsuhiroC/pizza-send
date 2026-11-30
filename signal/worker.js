@@ -4,6 +4,7 @@ const TTL = 30 * 60 * 1000;
 const RECEIVE_INVITE_TTL = 2 * 60 * 1000;
 const MAX_ACTIVE_TTL = 24 * 60 * 60 * 1000;
 const validToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const bearerToken = request => request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
 const blocked = new Map();
 let eventWindow = 0, eventCounts = {};
 function securityEvent(code) {
@@ -127,8 +128,8 @@ export default {
       if (!match || !['GET', 'POST'].includes(request.method)) return deny('route', 404, 'Not found');
       const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
       const role = url.searchParams.get('role'), client = url.searchParams.get('client') || '';
-      const credential = request.headers.get('Authorization')?.replace(/^Bearer /, '') || url.searchParams.get('token') || '';
-      if (!['sender', 'receiver'].includes(role) || (client && !validToken(client)) || !(websocket && validToken(url.searchParams.get('ticket')) || validToken(credential))) return deny('credential-shape', 401, 'Unauthorized');
+      const credential = websocket ? url.searchParams.get('ticket') : bearerToken(request);
+      if (url.searchParams.has('token') || !['sender', 'receiver'].includes(role) || (client && !validToken(client)) || !validToken(credential)) return deny('credential-shape', 401, 'Unauthorized');
       for (const [key, expiry] of blocked) if (expiry <= Date.now()) blocked.delete(key);
       if (blocked.has(ip)) return deny('auth-block', 429, 'Too many requests');
       if (await limited(env, websocket ? 'HANDSHAKE_LIMITER' : request.method === 'POST' ? 'WRITE_LIMITER' : 'READ_LIMITER', ip)) return deny('route-limit', 429, 'Too many requests');
@@ -255,14 +256,13 @@ export class Room extends DurableObject {
     if (!['sender', 'receiver'].includes(role)) return new Response('Unauthorized', { status: 401 });
     const ticket = url.searchParams.get('ticket');
     const stream = url.searchParams.get('transport') === 'stream', session = url.searchParams.get('session') || '';
+    const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
+    if (url.searchParams.has('token') || (websocket && !validToken(ticket))) return new Response('Unauthorized', { status: 401 });
     if (stream && this.streamAccess(url, state, role, client, session)) return new Response('Stream unavailable', { status: 409 });
-    // The new data transport never accepts persistent credentials in a WS URL,
-    // including the legacy token-based signaling compatibility path below.
-    if (stream && request.headers.get('Upgrade')?.toLowerCase() === 'websocket' && !ticket) return new Response('Unauthorized', { status: 401 });
-    if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket' && ticket) {
+    if (websocket) {
       if (!await this.consumeTicket(ticket, role, client, stream ? 'stream' : 'signal', stream ? session : '')) return new Response('Unauthorized', { status: 401 });
     } else {
-      const secret = request.headers.get('Authorization')?.replace(/^Bearer /, '') || url.searchParams.get('token') || '';
+      const secret = bearerToken(request);
       if (!validToken(secret) || await digest(secret) !== state[role]) return new Response('Unauthorized', { status: 401 });
     }
     if (state.receiveInvite) return this.receiveInvitation(request, role, state);
@@ -278,7 +278,7 @@ export class Room extends DurableObject {
       }
     }
     if (stream) {
-      if (request.method !== 'GET' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return new Response('Method not allowed', { status: 405 });
+      if (request.method !== 'GET' || !websocket) return new Response('Method not allowed', { status: 405 });
       return this.openStream(role, session, client);
     }
     if (state.multi) return this.groupFetch(request, role, client);
@@ -287,7 +287,7 @@ export class Room extends DurableObject {
     const existing = this.sockets(role);
     if (existing.length && (!client || state[role + 'Client'] !== client)) return new Response('Session already occupied', { status: 409 });
     if (state[role + 'Client'] && state[role + 'Client'] !== client) return new Response('Session already occupied', { status: 409 });
-    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+    if (!websocket) {
       return Response.json({ peerPresent: this.sockets(role === 'sender' ? 'receiver' : 'sender').length > 0 });
     }
     const bound = await this.ctx.storage.transaction(async storage => {
@@ -312,8 +312,6 @@ export class Room extends DurableObject {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
   async receiveInvitation(request, role, state) {
-    const credential = request.headers.get('Authorization')?.replace(/^Bearer /, '') || '';
-    if (!validToken(credential)) return new Response('Unauthorized', { status: 401 });
     if (request.headers.get('Upgrade')) return new Response('Method not allowed', { status: 405 });
     if (request.method === 'GET' && role === 'sender') return Response.json({ sealed: state.sealed || null });
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });

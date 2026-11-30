@@ -207,11 +207,17 @@ test('signaling reconnect replaces only the same client and explicit cancellatio
   await setup(context);
   await page.goto('./');
   const result = await page.evaluate(async () => {
+    const { ticketURL } = await import('/src/security.ts');
     const room = await (await fetch('http://127.0.0.1:8787/rooms', { method: 'POST' })).json();
-    const connect = (role: string, client: string) => new Promise<WebSocket | null>(resolve => {
-      const ws = new WebSocket('ws://127.0.0.1:8787/rooms/' + room.room + '?' + new URLSearchParams({ role, token: room[role], client }));
-      ws.onopen = () => resolve(ws); ws.onerror = () => resolve(null);
-    });
+    const connect = async (role: string, client: string) => {
+      const endpoint = 'ws://127.0.0.1:8787/rooms/' + room.room + '?' + new URLSearchParams({ role, token: room[role], client });
+      const url = await ticketURL(endpoint).catch(() => null);
+      if (!url) return null;
+      return new Promise<WebSocket | null>(resolve => {
+        const ws = new WebSocket(url);
+        ws.onopen = () => resolve(ws); ws.onerror = () => resolve(null);
+      });
+    };
     const sender = await connect('sender', 'a'.repeat(64));
     const receiver = await connect('receiver', 'b'.repeat(64));
     const intruder = await connect('receiver', 'c'.repeat(64));

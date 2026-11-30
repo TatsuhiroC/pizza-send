@@ -1,4 +1,5 @@
 import { storageDirectory } from './app-environment';
+import { safeName, stripBidiControls } from './file-name';
 import type { FileInfo } from './transfer';
 
 export const STORAGE_ROOT = storageDirectory('pizzasend-received-v1');
@@ -23,6 +24,7 @@ export function validateIndex(value: unknown): StoredIndex {
         typeof entry.complete !== 'boolean' || (entry.complete && !/^[a-f0-9]{64}$/.test(entry.hash || '')) ||
         (entry.receivedAt !== undefined && (!entry.complete || !Number.isSafeInteger(entry.receivedAt) || entry.receivedAt <= 0)) ||
         (entry.expiresAt !== undefined && (!entry.complete || !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt <= 0))) throw Error('Invalid stored file');
+    if (info.name !== stripBidiControls(info.name)) info.name = safeName(info.name);
     ids.add(info.id); total += info.size;
   }
   if (!Number.isSafeInteger(total)) throw Error('Invalid stored size');

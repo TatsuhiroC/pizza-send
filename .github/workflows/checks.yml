@@ -19,8 +19,10 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f
       options: --ipc=host
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -39,8 +41,3 @@ jobs:
       - run: npm run test:site
       - run: npm run test:webkit
       - run: npm test
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: browser-test-diagnostics
-          path: test-results

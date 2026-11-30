@@ -59,11 +59,13 @@ test('a queued old alarm respects renewal but explicit ending cannot be renewed'
 test('renewal does not allow a new recipient to join an expired invitation', async () => {
   const f = await roomFixture(); f.pair(); f.clock.now += 20 * 60000; await f.room.renewActive();
   delete f.data.get('room').receiverClient; f.clock.now += 11 * 60000;
-  const url = 'https://signal.test/rooms/' + 'e'.repeat(64) + '?' + new URLSearchParams({ role: 'receiver', token: f.receiver, client: 'f'.repeat(64) });
-  expect((await f.room.fetch(new Request(url))).status).toBe(410);
+  expect((await groupRequest(f, 'receiver', 'f'.repeat(64))).status).toBe(410);
 });
 
-const groupRequest = (f: any, role: string, client: string, body?: any) => f.room.fetch(new Request('https://signal.test/rooms/' + 'e'.repeat(64) + '?' + new URLSearchParams({ role, token: f[role], client }), body ? { method: 'POST', body: JSON.stringify(body) } : {}));
+const groupRequest = (f: any, role: string, client: string, body?: any) => f.room.fetch(new Request(
+  'https://signal.test/rooms/' + 'e'.repeat(64) + '?' + new URLSearchParams({ role, client }),
+  { headers: { Authorization: 'Bearer ' + f[role] }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) }
+));
 test('active group renewal preserves invitation expiry and ending closes owned child rooms only', async () => {
   const child = { initialize: async () => true, belongsTo: async () => true, ended: 0, async setEnded() { this.ended++; } };
   const f = await roomFixture(true, child), host = 'c'.repeat(64), guest = 'd'.repeat(64);
