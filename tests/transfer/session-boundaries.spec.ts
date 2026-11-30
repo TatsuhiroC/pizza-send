@@ -120,7 +120,9 @@ test('portable filenames preserve extensions, Unicode code points and collision-
     return {
       names, sizes: names.map(name => new TextEncoder().encode(name).length),
       units: names.map(name => name.length), canonical: names.every(name => name === safeName(name)),
-      reserved: safeName('CON.txt'), unsafe: safeName('a:b?c*.txt'), empty: safeName('.. ')
+      reserved: safeName('CON.txt'), unsafe: safeName('a:b?c*.txt'), empty: safeName('.. '),
+      hiddenDirection: safeName('file' + String.fromCodePoint(0x202e, 0x2069) + '.txt'),
+      rightToLeft: safeName('ملف-קובץ.txt')
     };
   });
   expect(result.names[0]).toMatch(/^电影.+\.mp4$/);
@@ -129,4 +131,6 @@ test('portable filenames preserve extensions, Unicode code points and collision-
   expect(result.units.every(size => size <= 180)).toBe(true);
   expect(result.canonical).toBe(true);
   expect(result.reserved).toBe('_CON.txt'); expect(result.unsafe).toBe('a_b_c_.txt'); expect(result.empty).toBe('received-file');
+  expect(result.hiddenDirection).toBe('file.txt');
+  expect(result.rightToLeft).toBe('ملف-קובץ.txt');
 });
